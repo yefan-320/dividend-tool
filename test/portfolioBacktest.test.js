@@ -250,3 +250,72 @@ test('建仓延迟参数：3 个月与 6 个月结果不同', () => {
   assert.equal(r6.builds[0].date, '2021-01-04'); // 2020-03-02 + 6m = 2020-09-02，日历里下一个交易日是 2021-01-04
   assert.equal(r3.builds[0].date, '2020-09-01'); // +3m = 2020-06-02 → 下一个交易日 2020-09-01
 });
+
+/* ---------------- 分红复投三选一：weight（默认）/ own / fair ---------------- */
+
+function reinvestFixture() {
+  const ds = ['2020-01-02', '2020-06-30', '2020-12-31', '2021-06-30'];
+  const series = new Map();
+  for (const code of ['A', 'B']) series.set(code, { dates: ['2019-06-03', ...ds], closes: [10, 10, 10, 10, 10] });
+  const divs = {
+    A: { years: { 2019: 2 }, ev: [['2020-06-30', 2]] },   // 5000 股 × 2 = 10000
+    B: { years: { 2019: 1 }, ev: [['2020-06-30', 1]] },   // 5000 股 × 1 = 5000
+  };
+  return { ds, series, divs };
+}
+
+test('分红复投：默认 weight 与显式 weight 完全一致，且分红日不买、月末才补缺口', () => {
+  const { ds, series, divs } = reinvestFixture();
+  const base = { dates: ds, series, dividends: divs, holdings: [{ code: 'A', weight: 50 }, { code: 'B', weight: 50 }], capital: 100000, monthlyAdd: 0, from: ds[0], to: ds.at(-1), mode: 'invest' };
+  const dflt = runPortfolioBacktest(base);
+  const w = runPortfolioBacktest({ ...base, reinvestMode: 'weight' });
+  assert.equal(dflt.reinvestMode, 'weight');
+  assert.equal(w.end, dflt.end);
+  assert.equal(w.stats.mdd, dflt.stats.mdd);
+  const buys = w.events.filter((e) => e.type === '买入');
+  assert.ok(!buys.some((e) => e.date === '2020-06-30'), 'weight 口径分红日当天不应买');
+  assert.ok(buys.some((e) => e.date === '2020-12-31' && e.why === '分红复投'));
+});
+
+test('分红复投 own：除权除息日当天按收盘价买回发分红的那一只', () => {
+  const { ds, series, divs } = reinvestFixture();
+  const r = runPortfolioBacktest({ dates: ds, series, dividends: divs, holdings: [{ code: 'A', weight: 50 }, { code: 'B', weight: 50 }], capital: 100000, monthlyAdd: 0, from: ds[0], to: ds.at(-1), mode: 'invest', reinvestMode: 'own' });
+  assert.equal(r.reinvestMode, 'own');
+  const buys = r.events.filter((e) => e.type === '买入' && e.date === '2020-06-30' && /买回本股/.test(e.why));
+  assert.deepEqual(buys.map((e) => e.code).sort(), ['A', 'B']);
+  assert.equal(buys.find((e) => e.code === 'A').shares, 1000);   // 10000 元 ÷ 10 元
+  assert.equal(buys.find((e) => e.code === 'B').shares, 500);
+  assert.ok(!r.events.some((e) => e.type === '买入' && e.date === '2020-12-31'), 'own 不再在月末统一补缺口');
+  const last = r.comp.at(-1)[1];
+  assert.equal(last.A, 60000);   // 6000 股 × 10
+  assert.equal(last.B, 55000);   // 5500 股 × 10
+  assert.equal(r.cashEnd, 0);
+});
+
+test('分红复投 fair：分红入池当天按欠配轮转，多只都能买到（整手）', () => {
+  const { ds, series, divs } = reinvestFixture();
+  const r = runPortfolioBacktest({ dates: ds, series, dividends: divs, holdings: [{ code: 'A', weight: 50 }, { code: 'B', weight: 50 }], capital: 100000, monthlyAdd: 0, from: ds[0], to: ds.at(-1), mode: 'invest', reinvestMode: 'fair' });
+  assert.equal(r.reinvestMode, 'fair');
+  const buys = r.events.filter((e) => e.type === '买入' && e.date === '2020-06-30' && /公平轮转/.test(e.why));
+  assert.deepEqual(buys.map((e) => e.code).sort(), ['A', 'B']);
+  // 总分红 15000，整手轮转：两边交替各补到差不到一手，最后一手落在先被比较的 A（可略超目标）
+  assert.equal(buys.find((e) => e.code === 'A').shares, 800);
+  assert.equal(buys.find((e) => e.code === 'B').shares, 700);
+  assert.equal(r.cashEnd, 0);
+  const last = r.comp.at(-1)[1];
+  assert.equal(last.A, 58000);
+  assert.equal(last.B, 57000);
+});
+
+test('分红复投：非法值回退 weight；staged/dip 忽略 reinvestMode（口径不变）', () => {
+  const { ds, series, divs } = reinvestFixture();
+  const base = { dates: ds, series, dividends: divs, holdings: [{ code: 'A', weight: 50 }, { code: 'B', weight: 50 }], capital: 100000, monthlyAdd: 0, from: ds[0], to: ds.at(-1), mode: 'invest' };
+  const w = runPortfolioBacktest(base);
+  const bad = runPortfolioBacktest({ ...base, reinvestMode: 'unknown' });
+  assert.equal(bad.reinvestMode, 'weight');
+  assert.equal(bad.end, w.end);
+  const stg = runPortfolioBacktest({ ...base, entry: { mode: 'staged', months: 2 }, reinvestMode: 'own' });
+  const stgW = runPortfolioBacktest({ ...base, entry: { mode: 'staged', months: 2 } });
+  assert.equal(stg.end, stgW.end);
+  assert.ok(!stg.events.some((e) => /买回本股|公平轮转/.test(e.why || '')), 'staged 仍按原分红复投口径');
+});

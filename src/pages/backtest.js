@@ -161,6 +161,7 @@ function renderPort(market, structureData) {
     lots: structureData.lots,
     cash0: useReplay ? structureData.cash : 0,
     entry: structureData.entry || { mode: 'once' },
+    reinvestMode: btState.reinvestMode,
     benchmarkSeries: ctx.benchRows,
     lowVolSeries: ctx.lowVolRows,
   });

@@ -24,6 +24,7 @@ export const btState = {
   to: null,
   capital: 1000000,
   monthlyAdd: 0,
+  reinvestMode: 'weight', // weight | own | fair
   stock: '600036',      // 每次渲染时由 readBtUrl() 换成 d3:lastStock
   minDy: 5,
   quality: false,         // 个股回测质量筛选：默认关（只看走势，不拉财报）
@@ -393,6 +394,8 @@ export function readParams() {
   btState.to = to;
   btState.capital = capW * 10000;
   btState.monthlyAdd = mon;
+  const reinvestEl = document.getElementById('btReinvest');
+  if (reinvestEl && ['weight', 'own', 'fair'].includes(reinvestEl.value)) btState.reinvestMode = reinvestEl.value;
   if (minDyEl) btState.minDy = minDy;
   // 把归一化后的合法值回写输入框（日期会被 clamp 到有数据的起点）
   const fromEl = document.getElementById('btFrom');

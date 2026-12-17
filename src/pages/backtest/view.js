@@ -54,6 +54,7 @@ export function paramBar(opts = {}) {
         : `<label class="bt-field"><span>本金(万)</span><input class="input" type="number" id="btCap" min="1" step="10" value="${Math.round(btState.capital / 10000)}"></label>`}
       ${opts.useMktCap ? '<button class="btn sm ghost" id="btUseMktCap">用当前市值</button>' : ''}
       <label class="bt-field"><span>月追加(元)</span><input class="input" type="number" id="btMon" min="0" step="500" value="${btState.monthlyAdd}"></label>
+      ${btState.mode === 'port' && btState.portMode !== 'replay' && opts.tabs !== false ? `<label class="bt-field"><span>分红复投</span><select class="input" id="btReinvest">${[['weight', '按权重'], ['own', '买回本股'], ['fair', '公平轮转']].map(([v, l]) => `<option value="${v}"${btState.reinvestMode === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
       ${opts.minDy ? `<label class="bt-field"><span>买入股息率≥</span><input class="input" type="number" id="btMinDy" min="0" max="10" step="0.5" value="${btState.minDy}"></label>` : ''}
       ${opts.quality ? `<label class="bt-field bt-check"><input type="checkbox" id="btQuality"${btState.quality ? ' checked' : ''}><span>质量筛选（加载财报，较慢）</span></label>` : ''}
     </div>
@@ -67,7 +68,7 @@ export function paramBar(opts = {}) {
     ${btState.mode === 'cmp' ? cmpPlanPicker() : ''}
     <div class="bt-hint" style="margin-top:8px">${opts.stock
       ? `价格不复权 · 每月末定投 · 分红在除权除息日当天按收盘价再投 · 不判断买卖点`
-      : `价格不复权 · 分红按真实除权除息日到账 · 未上市股票份额先摊给已上市、上市满 6 个月建仓 · 日 K 自 ${esc(dailyStart())}（更早用月线）`}</div>
+      : `价格不复权 · 分红按真实除权除息日到账 · 复投方式见参数 · 未上市份额先摊给已上市、满 6 个月建仓 · 日 K 自 ${esc(dailyStart())}（更早用月线）`}</div>
     </div>
     <div class="bt-hint bt-footnote">日净值 · 不复权 · 分红按除息日到账 · 不含税 · 行情 ${esc(todayStr())}</div>
   </section>`;
