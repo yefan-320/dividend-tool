@@ -54,7 +54,8 @@ export function paramBar(opts = {}) {
         : `<label class="bt-field"><span>本金(万)</span><input class="input" type="number" id="btCap" min="1" step="10" value="${Math.round(btState.capital / 10000)}"></label>`}
       ${opts.useMktCap ? '<button class="btn sm ghost" id="btUseMktCap">用当前市值</button>' : ''}
       <label class="bt-field"><span>月追加(元)</span><input class="input" type="number" id="btMon" min="0" step="500" value="${btState.monthlyAdd}"></label>
-      ${btState.mode === 'port' && btState.portMode !== 'replay' && opts.tabs !== false ? `<label class="bt-field"><span>分红复投</span><select class="input" id="btReinvest">${[['weight', '按权重'], ['own', '买回本股'], ['fair', '公平轮转']].map(([v, l]) => `<option value="${v}"${btState.reinvestMode === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
+      ${btState.mode === 'port' && btState.portMode !== 'replay' && opts.tabs !== false ? `<label class="bt-field"><span>分红复投</span><select class="input" id="btReinvest">${[['weight', '按权重'], ['own', '买回本股'], ['fair', '公平轮转']].map(([v, l]) => `<option value="${v}"${btState.reinvestMode === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="bt-field"><span>权重%</span><input class="input" id="btWeights" placeholder="原权重" value="${esc(btState.weightText)}" style="width:118px"><button type="button" class="btn sm ghost" id="btW1" title="W1 预设：20/18/17/15/22/8">W1</button></label>` : ''}
       ${opts.minDy ? `<label class="bt-field"><span>买入股息率≥</span><input class="input" type="number" id="btMinDy" min="0" max="10" step="0.5" value="${btState.minDy}"></label>` : ''}
       ${opts.quality ? `<label class="bt-field bt-check"><input type="checkbox" id="btQuality"${btState.quality ? ' checked' : ''}><span>质量筛选（加载财报，较慢）</span></label>` : ''}
     </div>
@@ -127,7 +128,7 @@ export function investRules() {
     ['一年分几次', '不做任何假设：<b>data/div/&lt;code&gt;.json 里记了几笔就派几笔</b>（实际数据里一年 1 笔 3448 只、2 笔 1513 只、3 笔 127 只、4 笔 12 只，最多的一只中国石化全部历史 50 笔）'],
     ['没取到派息明细的股票', '全市场 5406 只里有 5402 只有逐笔除权日；剩下 4 只（301139 / 601059 / 601198 / 000016）数据源查不到除权日——<b>它们在本页一律不计分红</b>，不猜日期、不编「4 月末」'],
     ['不判断买卖点', '不设股息率门槛、不看财报、不因为分红下调卖出——一分钱都不卖，也没有卖点'],
-    ['费用', '不含佣金、不含红利税；现金零头不计息'],
+    ['费用', '不含佣金、不含红利税；闲置现金按年息 1.5% 日计'],
     ['价格', '日 K 不复权，更早的区间用月线月末补齐'],
     ['基准', '中证红利全收益（H00922），同本金、同定投节奏'],
   ];
@@ -369,6 +370,8 @@ export function bindBacktest() {
       if (ed) ed.textContent = btState.paramOpen ? '收起' : '调整';
     };
   }
+  const w1 = document.getElementById('btW1');
+  if (w1) w1.onclick = () => { const el = document.getElementById('btWeights'); if (el) { el.value = '20,18,17,15,22,8'; el.focus(); } };
   const planSel = document.getElementById('btPlan');
   if (planSel) planSel.onchange = () => {
     btState.planId = planSel.value;

@@ -216,6 +216,7 @@ export function runPortfolioBacktest(o) {
     yearly: result.yearly, builds: result.builds, pending: result.pending,
     entry: entryOut,
     totalDiv, totalIn, end, endR, cashEnd: result.cashEnd,
+    posEnd: result.posEnd || {}, zeroLots: result.zeroLots || { total: 0, byCode: {}, byReason: {} },
     stats: {
       ret,
       retR,
@@ -241,6 +242,15 @@ export function runPortfolioBacktest(o) {
 }
 
 /* ============================ 投入模型的零件 ============================ */
+
+/** 零手统计：想买但整手取整后买不到一手（钱不够一手或缺口不足一手） */
+function noteZero(st, code, reason) {
+  const z = st.zeroLots;
+  if (!z) return;
+  z.total++;
+  z.byCode[code] = (z.byCode[code] || 0) + 1;
+  z.byReason[reason] = (z.byReason[reason] || 0) + 1;
+}
 
 /* runInvest 的主循环要在一个价位表上同时维护「复投 / 不复投」两套持仓，
    所以把与日期循环无关的零件（估值、权重、买入、再平衡）提到模块级：
@@ -318,7 +328,7 @@ function rebalanceStep(st, env, date, list, opt) {
     if (left < g.p * 100) break;
     const avail = opt.reserve > 0 ? Math.max(0, st.cash - opt.reserve) : st.cash;
     const n = Math.floor(Math.min(avail, left, g.gap) / g.p / 100) * 100;
-    if (n <= 0) continue;
+    if (n <= 0) { noteZero(st, g.c, opt.why || '结构再平衡'); continue; }
     st.sh.set(g.c, (st.sh.get(g.c) || 0) + n);
     st.cash -= n * g.p;
     spent += n * g.p;
@@ -336,7 +346,7 @@ function reinvestOwn(st, env, date, byCode) {
     const p = px(c, date) || 0;
     if (!(p > 0) || !(amt > 0)) continue;
     const n = Math.floor(amt / p / 100) * 100;
-    if (n <= 0) continue;
+    if (n <= 0) { noteZero(st, c, '分红复投不足一手'); continue; }
     st.sh.set(c, (st.sh.get(c) || 0) + n);
     st.cash -= n * p;
     st.events.push({ date, type: '买入', code: c, shares: n, price: p, why: '分红复投（买回本股）' });
@@ -371,11 +381,11 @@ function reinvestFair(st, env, date, budget) {
     let bestRel = 0;
     for (const c of list) {
       const p = prices.get(c);
-      if (p > left) continue;
+      if (p * 100 > left) continue;           // 剩余池子买不起一手
       const target = stockTarget * (eff.get(c) || 0) / totalW;
       const cur = (st.sh.get(c) || 0) * p;
       const need = target - cur;
-      if (need < p) continue;                 // 连一手都补不到
+      if (need < p * 100) continue;           // 连一手都补不到
       const rel = need / Math.max(target, 1e-9);
       if (rel > bestRel) { bestRel = rel; best = c; }
     }
@@ -417,7 +427,7 @@ function stagedBuyTo(st, env, date, shares, budget, base, why, record) {
   let spent = 0;
   for (const g of gaps) {
     const n = Math.floor(Math.min(left, g.gap) / g.p / 100) * 100;
-    if (n <= 0) continue;
+    if (n <= 0) { noteZero(st, g.c, why); continue; }
     shares.set(g.c, (shares.get(g.c) || 0) + n);
     const cost = n * g.p;
     spent += cost;
@@ -473,7 +483,7 @@ function dipBuyTo(st, env, date, shares, cashNow, opt = {}) {
   for (const g of gaps) {
     const room = Math.min(cashLeft, Math.max(0, budget - spent), g.gap);
     const n = Math.floor(room / g.p / 100) * 100;
-    if (n <= 0) continue;
+    if (n <= 0) { noteZero(st, g.c, '股息率门槛建仓'); continue; }
     shares.set(g.c, (shares.get(g.c) || 0) + n);
     const cost = n * g.p;
     cashLeft -= cost;
@@ -521,7 +531,7 @@ function stepNewListings(st, env, date, built) {
   rebalanceStep(st, env, date, list, {
     useCash: true,
     buildFor: new Set(newly),
-    reserve: isStaged ? st.reserved : 0,
+    reserve: isStaged ? st.reserved : (st.poolReserved || 0),
     whySell: `为 ${newly.map((c) => c).join('/')} 建仓调整（卖出）`,
     whyBuy: `上市满 ${buildDelayMonths} 个月建仓（初始份额 × 组合期间增长）`,
   });
@@ -596,7 +606,7 @@ function initialBuild(st, env, dates) {
         st.shR.set(c, n);
         st.events.push({ date: d0, type: '买入', code: c, shares: n, price: p, why: '初始建仓' });
         spent += n * p;
-      }
+      } else if (target > 0) noteZero(st, c, '初始建仓不足一手');
     }
     // 权重已在入口归一化（合计 ≤100），整手向下取整后不会超过本金；Math.max 兜底浮点误差
     st.cash = Math.max(0, capital - spent);
@@ -712,6 +722,7 @@ function runInvest({ codes, wOf, totalW, cashPct, dates, series, dividends, capi
   let dipPrincipalR = isDip ? capital : 0; // 不复投口径：dip 只用本金买、分红不参与
   let addPool = 0;   // own：月追加还没按目标权重投出去的钱
   let divPool = 0;   // fair：分红 + 月追加进池，按公平轮转逐手买入
+  let poolReserved = 0; // 复投池：未上市建仓等结构再平衡不能动
 
   const stockValue = (date) => positionValue(sh, active, px, date);
   const stockValueR = (date) => positionValue(shR, active, px, date);
@@ -730,8 +741,9 @@ function runInvest({ codes, wOf, totalW, cashPct, dates, series, dividends, capi
   /* 零件函数的两个入口：st 是可变状态，env 是不变量。
      cash / cashR / units / cumDivPU / yearDiv 是 runInvest 顶层的 let，
      这里用访问器代理过去——否则零件改了 st.cash、主循环还在读自己的 cash，两边会分裂。 */
+  const zeroLots = { total: 0, byCode: {}, byReason: {} };
   const st = {
-    sh, shR, events, dipTriggered, divByCode, divByY, evPtr, divMissing,
+    sh, shR, events, dipTriggered, divByCode, divByY, evPtr, divMissing, zeroLots,
     nav, navR, comp, unitNav, unitNavR, divPU, entryOut, builds, listingOf, buildAt,
     get cash() { return cash; },
     set cash(v) { cash = v; },
@@ -751,6 +763,8 @@ function runInvest({ codes, wOf, totalW, cashPct, dates, series, dividends, capi
     set reserved(v) { reserved = v; },
     get dipPrincipalR() { return dipPrincipalR; },
     set dipPrincipalR(v) { dipPrincipalR = v; },
+    get poolReserved() { return poolReserved; },
+    set poolReserved(v) { poolReserved = v; },
   };
   const env = { active, wOf, totalW, px, buildable, dividends, e, capital, isStaged, isDip, months, perPeriod, stockCapital, designatedCash, buildDelayMonths, reinvestMode: reinvest };
 
@@ -780,6 +794,7 @@ function runInvest({ codes, wOf, totalW, cashPct, dates, series, dividends, capi
       if (cashR > 0) cashR *= 1 + CASH_DAY_RATE * days;
     }
 
+    st.poolReserved = reinvest === 'fair' ? divPool : (reinvest === 'own' ? addPool : 0);
     const divRes = stepDividends(st, env, date, y);
     if (reinvest === 'own' && divRes.paid > 0) reinvestOwn(st, env, date, divRes.byCode);
     else if (reinvest === 'fair' && divRes.paid > 0) divPool += divRes.paid;
@@ -862,9 +877,11 @@ function runInvest({ codes, wOf, totalW, cashPct, dates, series, dividends, capi
 
   const pending = settlePending(st, env, dates, built);
 
+  const posEnd = {};
+  for (const c of active) { const n = sh.get(c) || 0; if (n > 0) posEnd[c] = n; }
   return {
     nav, navR, unitNav, unitNavR, divPU, comp, yearly, events, divByY, divByCode, builds, pending,
-    divMissing: [...divMissing],
+    divMissing: [...divMissing], posEnd, zeroLots,
     flowsN, flowsR, cashEnd: cash, entry: entryOut,
   };
 }
@@ -993,5 +1010,7 @@ function runReplay({ codes, wOf, dates, series, dividends, lots, cash0, capital,
   if (lastYear != null) {
     yearly.push({ year: lastYear, nav0: yearNav0, nav1: nav[nav.length - 1]?.[1] ?? null, div: yearDiv, cash: yearCash ?? 0, invest: yearAdds });
   }
-  return { nav, navR, unitNav, unitNavR, divPU, comp, yearly, events, divByY, divByCode, builds: [], pending: [], flowsN, flowsR, cashEnd: cash, divMissing: [...divMissing] };
+  const posEnd = {};
+  for (const c of codesAll) { const n = shN.get(c) || 0; if (n > 0) posEnd[c] = n; }
+  return { nav, navR, unitNav, unitNavR, divPU, comp, yearly, events, divByY, divByCode, builds: [], pending: [], flowsN, flowsR, cashEnd: cash, divMissing: [...divMissing], posEnd, zeroLots: { total: 0, byCode: {}, byReason: {} } };
 }

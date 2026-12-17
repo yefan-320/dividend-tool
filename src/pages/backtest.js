@@ -140,19 +140,103 @@ function stockDdPanel(r, st, name) {
   </section>`;
 }
 
+const wan = (v) => (v / 10000).toFixed(1);
+
+/** 四个透明度面板：买入分布对账 / 零手统计 / 单股贡献 / 回撤归因（全部从引擎返回值现算） */
+function transparencyPanels(r, market, holdings) {
+  if (!r || r.mode !== 'invest') return '';
+  const posEnd = r.posEnd || {};
+  const buyQty = {}, sellQty = {}, buyAmt = {}, sellAmt = {};
+  for (const e of r.events || []) {
+    if (e.type === '买入') { buyQty[e.code] = (buyQty[e.code] || 0) + e.shares; buyAmt[e.code] = (buyAmt[e.code] || 0) + e.shares * e.price; }
+    else if (e.type === '卖出') { sellQty[e.code] = (sellQty[e.code] || 0) + e.shares; sellAmt[e.code] = (sellAmt[e.code] || 0) + e.shares * e.price; }
+  }
+  const codes = [...new Set([...Object.keys(buyQty), ...Object.keys(sellQty), ...Object.keys(posEnd), ...(holdings || []).map((h) => h.code)])];
+  let bad = 0;
+  const reconRows = codes.map((c) => {
+    const b = buyQty[c] || 0, sl = sellQty[c] || 0, pe = posEnd[c] || 0;
+    const diff = b - sl - pe;
+    if (diff !== 0) bad++;
+    return `<tr><td class="name">${esc(nameOf(c))}<span class="code">${esc(c)}</span></td><td class="num">${num(b, 0)}</td><td class="num">${num(sl, 0)}</td><td class="num">${num(pe, 0)}</td><td class="num ${diff ? 'down' : ''}">${diff}</td></tr>`;
+  }).join('');
+  const recon = `<div class="bt-hint">累计买入 − 累计卖出 = 期末持仓（逐笔重算：${bad ? '<b class="down">' + bad + ' 只对不上</b>' : '<b class="up">全部对上 ✓</b>'}）</div>
+    <div class="table-wrap"><table class="table"><thead><tr><th>股票</th><th>买入股数</th><th>卖出股数</th><th>期末股数</th><th>差额</th></tr></thead><tbody>${reconRows}</tbody></table></div>`;
+
+  const zl = r.zeroLots || { total: 0, byCode: {}, byReason: {} };
+  const zReasons = Object.entries(zl.byReason || {}).sort((a, b) => b[1] - a[1]);
+  const zCodes = Object.entries(zl.byCode || {}).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  const zero = zl.total
+    ? `<div class="bt-hint">共 <b class="gold">${zl.total}</b> 次「想买但凑不够一手」——钱留现金，不买碎股。</div>
+       <div class="table-wrap"><table class="table"><thead><tr><th>原因</th><th>次数</th></tr></thead><tbody>${zReasons.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${v}</td></tr>`).join('')}</tbody></table></div>
+       <div class="bt-hint" style="margin-top:6px">${zCodes.map(([c, v]) => esc(nameOf(c)) + ' ' + v + ' 次').join(' · ')}</div>`
+    : '<div class="bt-hint">本次没有出现「不足一手」的零手情况。</div>';
+
+  const lastDate = market.dates[market.dates.length - 1];
+  const contrib = codes.map((c) => {
+    const b = buyAmt[c] || 0, sl = sellAmt[c] || 0, dv = r.divByCode?.[c] || 0;
+    const pe = posEnd[c] || 0;
+    const endV = pe * (priceAt(market.series.get(c), lastDate) || 0);
+    return { c, b, sl, dv, endV, val: endV + sl - b + dv };
+  }).sort((a, b) => b.val - a.val);
+  const totalProfit = contrib.reduce((sum, x) => sum + x.val, 0);
+  const contribRows = contrib.map((x) => `<tr><td class="name">${esc(nameOf(x.c))}<span class="code">${esc(x.c)}</span></td><td class="num">${wan(x.b)}</td><td class="num">${wan(x.dv)}</td><td class="num">${wan(x.endV)}</td><td class="num ${x.val >= 0 ? 'up' : 'down'}">${x.val >= 0 ? '+' : ''}${wan(x.val)}</td><td class="num">${totalProfit ? pct((x.val / totalProfit) * 100, 0) : '—'}</td></tr>`).join('');
+  const contribHtml = `<div class="bt-hint">单股贡献 = 期末市值 + 卖出回款 − 买入花费 + 分红（万元）；合计 ${totalProfit >= 0 ? '+' : ''}${wan(totalProfit)} 万</div>
+    <div class="table-wrap"><table class="table"><thead><tr><th>股票</th><th>买入</th><th>分红</th><th>期末</th><th>贡献</th><th>占比</th></tr></thead><tbody>${contribRows}</tbody></table></div>`;
+
+  let ddAttr = '<div class="bt-hint">区间内没有超过 3% 的回撤。</div>';
+  const eps = Array.isArray(r.episodes) ? r.episodes : [];
+  if (eps.length) {
+    const worst = eps.reduce((a, b) => (b.depth < a.depth ? b : a));
+    const rowAt = (date) => { let hit = null; for (const row of r.comp || []) { if (row[0] <= date) hit = row; else break; } return hit; };
+    const a = rowAt(worst.peak), b = rowAt(worst.trough);
+    if (a && b) {
+      const keys = new Set([...Object.keys(a[1]), ...Object.keys(b[1])]);
+      const deltas = [];
+      let sum = 0;
+      for (const k of keys) {
+        if (k === 'cash') continue;
+        const d = (b[1][k] || 0) - (a[1][k] || 0);
+        deltas.push({ k, d });
+        sum += d;
+      }
+      const cashD = (b[1].cash || 0) - (a[1].cash || 0);
+      deltas.sort((x, y) => x.d - y.d);
+      ddAttr = `<div class="bt-hint">最深回撤 <b class="down">${pct(worst.depth * 100, 1)}</b>（${esc(worst.peak)} → ${esc(worst.trough)}）：各只从顶到底的市值变化，占比 = 该只跌幅 ÷ 持仓总跌幅</div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>股票</th><th>市值变化(万)</th><th>占比</th></tr></thead><tbody>${deltas.slice(0, 6).map((x) => `<tr><td class="name">${esc(nameOf(x.k))}<span class="code">${esc(x.k)}</span></td><td class="num ${x.d >= 0 ? 'up' : 'down'}">${x.d >= 0 ? '+' : ''}${wan(x.d)}</td><td class="num">${sum < 0 ? ((x.d / sum) * 100).toFixed(0) + '%' : '—'}</td></tr>`).join('')}
+      <tr><td class="name">现金</td><td class="num ${cashD >= 0 ? 'up' : 'down'}">${cashD >= 0 ? '+' : ''}${wan(cashD)}</td><td class="num">—</td></tr></tbody></table></div>`;
+    }
+  }
+
+  const block = (title, body) => `<div class="bt-hint" style="font-weight:600;margin:14px 0 6px">${title}</div>${body}`;
+  return `<section class="panel fade-in" style="margin-top:14px">
+    <div class="panel-head"><span class="panel-title">透明度面板</span><span class="section-note">买入分布对账 · 零手统计 · 单股贡献 · 回撤归因（引擎现算）</span></div>
+    <div class="panel-body" style="padding:10px 12px">
+      ${block('① 买入分布对账', recon)}
+      ${block('② 零手统计', zero)}
+      ${block('③ 单股贡献', contribHtml)}
+      ${block('④ 回撤归因', ddAttr)}
+    </div>
+  </section>`;
+}
+
 function renderPort(market, structureData) {
   const { dates, series } = market;
   const displayPlan = !structureData.plan && !structureData.fallback;
   const from = clampFrom(btState.from);
   const to = btState.to;
   const useReplay = btState.portMode === 'replay' && !structureData.plan;
+  // 权重覆盖（参数抽屉「权重%」，W1 预设按钮）：按当前结构顺序套用；只影响投入回测
+  const wOverride = !useReplay && btState.weightText ? btState.weightText.split(',').map(Number) : null;
+  const holdingsUse = wOverride && wOverride.length === structureData.holdings.length
+    ? structureData.holdings.map((h, i) => ({ ...h, weight: wOverride[i] }))
+    : structureData.holdings;
   const startValue = structureData.cash + structureData.lots.reduce((s, l) => s + l.shares * (priceAt(series.get(l.code), dates[0]) || 0), 0);
   const capital = useReplay ? startValue : btState.capital;
   const r = runPortfolioBacktest({
     dates,
     series,
     dividends: db.baseline.dividends || {},
-    holdings: structureData.holdings,
+    holdings: holdingsUse,
     capital: capital || 1000000,
     monthlyAdd: btState.monthlyAdd,
     from,
@@ -166,17 +250,17 @@ function renderPort(market, structureData) {
     lowVolSeries: ctx.lowVolRows,
   });
   ctx.port = r;
-  ctx.holdNav = buyHoldNav(dates, series, structureData.holdings, capital || 1000000, db.baseline.dividends || {});
+  ctx.holdNav = buyHoldNav(dates, series, holdingsUse, capital || 1000000, db.baseline.dividends || {});
   ctx.nav = r.nav;
   const s = r.stats;
   const hasAdd = r.totalIn > capital;
-  const divEst = estimateAnnualDiv(structureData.holdings, series, dates[dates.length - 1], r.end);
+  const divEst = estimateAnnualDiv(holdingsUse, series, dates[dates.length - 1], r.end);
   // 月支出必须 ≥100 元：旧版设置可能存了负数/0，不再静默兜成 1（会算出 65 万 % 这种荒谬结论）
   const expenseRaw = Number(loadSettings().expense);
   const expenseOk = Number.isFinite(expenseRaw) && expenseRaw >= 100 && expenseRaw <= 1e7;
   const expense = expenseOk ? expenseRaw : 4000;
   const cov = (divEst / 12 / expense) * 100;
-  const avgPct = currentPortfolioPercentile(structureData.holdings.map((h) => h.code), market.months);
+  const avgPct = currentPortfolioPercentile(holdingsUse.map((h) => h.code), market.months);
   const retBase = hasAdd ? s.retFund || 0 : s.ret;
   const retTxt = pctSign(retBase * 100, 1);
   const vc = retBase >= 0 ? 'up' : 'down';
@@ -189,7 +273,7 @@ function renderPort(market, structureData) {
     if (ds.length < 2 || ds[0] <= 0) return null;
     return (Math.pow(ds[ds.length - 1] / ds[0], 1 / (ds.length - 1)) - 1) * 100;
   })();
-  const sim = similarStates(market, structureData.holdings.map((h) => h.code), r.nav, from, to);
+  const sim = similarStates(market, holdingsUse.map((h) => h.code), r.nav, from, to);
 
   const cards = [
     { k: '总市值', v: bigMoney(r.end), cls: 'gold', s: `现金 ${bigMoney(cashNow)} · 仓位 ${((1 - cashNow / (r.end || 1)) * 100).toFixed(0)}%`, key: 'nav', on: btState.metric === 'nav' },
@@ -209,7 +293,7 @@ function renderPort(market, structureData) {
   ${hero({
     kicker: `组合回测 · ${structureData.name || '当前持仓'} · ${useReplay ? '持仓回放（当前股数）' : '投入回测'}${structureData.plan ? ' · ' + entryLabel(structureData.entry) : ''} · ${from} → ${to} · ${num(s.years, 1)} 年`,
     main: `组合 <b class="num gold">${retTxt}</b> <span class="thin">，年化 ${pctSign(s.cagr == null ? null : s.cagr * 100, 1)}</span>`,
-    desc: `期末 ${bigMoney(r.end)}（${useReplay ? '起点' : '投入'} ${bigMoney(r.totalIn)}）· 总分红 ${bigMoney(totalDiv)} · ${structureData.plan ? '方案「' + esc(structureData.name) + '」· 现金 ' + structureData.cashPct.toFixed(0) + '%' : structureData.fallback ? '账本为空，按演示持仓等权' : '市值权重（股 ' + (100 - cashPctOf(structureData)).toFixed(0) + '% + 现金 ' + cashPctOf(structureData).toFixed(0) + '%）'}`,
+    desc: `期末 ${bigMoney(r.end)}（${useReplay ? '起点' : '投入'} ${bigMoney(r.totalIn)}）· 总分红 ${bigMoney(totalDiv)} · ${wOverride && wOverride.length === structureData.holdings.length ? '自定义权重 ' + wOverride.join('/') + '%' : structureData.plan ? '方案「' + esc(structureData.name) + '」· 现金 ' + structureData.cashPct.toFixed(0) + '%' : structureData.fallback ? '账本为空，按演示持仓等权' : '市值权重（股 ' + (100 - cashPctOf(structureData)).toFixed(0) + '% + 现金 ' + cashPctOf(structureData).toFixed(0) + '%）'}`,
     stats: [
       { k: '累计收益', v: retTxt, cls: vc, s: hasAdd ? '扣追加资金' : '起点本金' },
       { k: '年化', v: pctSign(s.cagr == null ? null : s.cagr * 100, 1), cls: vc, s: hasAdd ? 'XIRR 资金加权' : '复利折算' },
@@ -221,6 +305,7 @@ function renderPort(market, structureData) {
   ${metricGrid(cards)}
   <div id="metricDetail" style="margin-top:12px"></div>
   ${ddPanel(r, s, structureData)}
+  ${transparencyPanels(r, market, holdingsUse)}
   ${displayPlan ? `<div class="row" style="gap:8px;margin-top:10px;align-items:center"><button class="btn sm ghost" id="btSavePlan">把当前结构存为方案</button><span class="bt-hint">存的是「代码 + 目标权重」，可切回对比</span></div>` : ''}
 
   <section class="panel fade-in" style="margin-top:14px">

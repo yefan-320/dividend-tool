@@ -298,12 +298,12 @@ test('分红复投 fair：分红入池当天按欠配轮转，多只都能买到
   assert.equal(r.reinvestMode, 'fair');
   const buys = r.events.filter((e) => e.type === '买入' && e.date === '2020-06-30' && /公平轮转/.test(e.why));
   assert.deepEqual(buys.map((e) => e.code).sort(), ['A', 'B']);
-  // 总分红 15000，整手轮转：两边交替各补到差不到一手，最后一手落在先被比较的 A（可略超目标）
-  assert.equal(buys.find((e) => e.code === 'A').shares, 800);
+  // 总分红 15000，两手交替各补到差不到一手：各买 700 股，剩 1000 现金
+  assert.equal(buys.find((e) => e.code === 'A').shares, 700);
   assert.equal(buys.find((e) => e.code === 'B').shares, 700);
-  assert.equal(r.cashEnd, 0);
+  assert.ok(Math.abs(r.cashEnd - 1015) < 1, '剩 1000 现金 + 一年 1.5% 日息');
   const last = r.comp.at(-1)[1];
-  assert.equal(last.A, 58000);
+  assert.equal(last.A, 57000);
   assert.equal(last.B, 57000);
 });
 
@@ -318,4 +318,37 @@ test('分红复投：非法值回退 weight；staged/dip 忽略 reinvestMode（�
   const stgW = runPortfolioBacktest({ ...base, entry: { mode: 'staged', months: 2 } });
   assert.equal(stg.end, stgW.end);
   assert.ok(!stg.events.some((e) => /买回本股|公平轮转/.test(e.why || '')), 'staged 仍按原分红复投口径');
+});
+
+test('透明度数据：posEnd 与买入−卖出对账，零手统计记录不足一手', () => {
+  const { ds, series, divs } = reinvestFixture();
+  const r = runPortfolioBacktest({ dates: ds, series, dividends: divs, holdings: [{ code: 'A', weight: 50 }, { code: 'B', weight: 50 }], capital: 100000, monthlyAdd: 0, from: ds[0], to: ds.at(-1), mode: 'invest', reinvestMode: 'own' });
+  assert.equal(r.posEnd.A, 6000);
+  assert.equal(r.posEnd.B, 5500);
+  const bq = {}, sq = {};
+  for (const e of r.events) {
+    if (e.type === '买入') bq[e.code] = (bq[e.code] || 0) + e.shares;
+    if (e.type === '卖出') sq[e.code] = (sq[e.code] || 0) + e.shares;
+  }
+  for (const c of ['A', 'B']) assert.equal((bq[c] || 0) - (sq[c] || 0), r.posEnd[c], c + ' 买入-卖出=期末');
+  assert.ok(r.zeroLots && r.zeroLots.total === 0);
+
+  // 分红太少不够一手：own 口径记一笔零手，钱留现金
+  const tiny = {
+    A: { years: { 2019: 0.01 }, ev: [['2020-06-30', 0.01]] },
+    B: { years: { 2019: 0.01 }, ev: [['2020-06-30', 0.01]] },
+  };
+  const r2 = runPortfolioBacktest({ dates: ds, series, dividends: tiny, holdings: [{ code: 'A', weight: 50 }, { code: 'B', weight: 50 }], capital: 100000, monthlyAdd: 0, from: ds[0], to: ds.at(-1), mode: 'invest', reinvestMode: 'own' });
+  assert.ok(r2.zeroLots.total >= 2, 'tiny div => zero lots');
+  assert.ok(r2.zeroLots.byReason['分红复投不足一手'] >= 2);
+  assert.ok(r2.cashEnd > 100, '没买成的钱留现金并计息');
+});
+
+test('基准末日不被 to 之后的月末截断：只用区间内日期，越界点直接忽略', async () => {
+  const { buildBenchmark } = await import('../src/engine/portfolioBacktest.js');
+  const ds = ['2020-01-02', '2020-12-31'];
+  const b = buildBenchmark({ dates: ds, rows: [['2020-01-02', 1000], ['2020-12-31', 1200], ['2021-01-29', 5000]], capital: 1000000, monthlyAdd: 0, from: ds[0], to: ds[1], flows: false });
+  assert.equal(b.end, 1200000);
+  assert.equal(b.rows.at(-1)[0], '2020-12-31');
+  assert.equal(b.rows.at(-1)[1], 1200000);
 });
