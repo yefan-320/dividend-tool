@@ -55,3 +55,9 @@ test('仓库当前三处版本号一致（防止已漂移的基线被继续升�
   const cur = versionsOf(readCurrent());
   assert.equal(new Set(Object.values(cur)).size, 1, JSON.stringify(cur));
 });
+
+test('W1 权重预设：按代码 6 只、合计 100（与页面 W1 按钮同源）', async () => {
+  const { W1_WEIGHTS } = await import('../src/engine/plan.js');
+  assert.deepEqual(Object.keys(W1_WEIGHTS).sort(), ['000333', '600036', '600066', '600887', '601318', '601398']);
+  assert.equal(Object.values(W1_WEIGHTS).reduce((a, b) => a + b, 0), 100);
+});

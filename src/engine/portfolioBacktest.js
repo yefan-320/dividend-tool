@@ -247,9 +247,10 @@ export function runPortfolioBacktest(o) {
 function noteZero(st, code, reason) {
   const z = st.zeroLots;
   if (!z) return;
+  const label = /不足一手|凑不够/.test(reason) ? reason : reason + '不足一手';
   z.total++;
   z.byCode[code] = (z.byCode[code] || 0) + 1;
-  z.byReason[reason] = (z.byReason[reason] || 0) + 1;
+  z.byReason[label] = (z.byReason[label] || 0) + 1;
 }
 
 /* runInvest 的主循环要在一个价位表上同时维护「复投 / 不复投」两套持仓，

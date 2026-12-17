@@ -36,16 +36,12 @@ function ddPanel(r, s, structureData) {
   const holdings = (structureData.holdings || []).length;
   const benchMdd = s.benchMdd;
 
-  // 集中度：同一套选股规则，持 1 只 −51.7% / 3 只 −40.0% / 5 只 −24.3% / 8 只 −24.1% / 15 只 −24.1%
-  // 5 只是拐点：过了它，剩下的回撤是大盘给的，再分散也不会更抗跌
   const concWarn = holdings > 0 && holdings < 5
     ? `<div class="dd-warn">${icon('alert')}<div>现在只有 <b>${holdings}</b> 只股票。同样一套选股规则：持 1 只回撤 −51.7%、3 只 −40.0%、<b>5 只就已经降到 −24.3%</b>（8 只 −24.1%、15 只 −24.1）——5 只是拐点，过了它剩下的回撤归大盘管，不归你选股管。</div></div>`
     : '';
 
-  // 分红填坑进度条：0–100%，超过 40% 就算「这轮跌得值」
   const barW = fill == null ? 0 : Math.max(1, Math.min(100, fill * 100));
 
-  // 列表只放「其它几次」——最惨那次已经是大数字，不重复
   const others = deeper.slice(1, 5);
   const rows = others.map((e) => `
     <div class="dd-row">
@@ -54,7 +50,6 @@ function ddPanel(r, s, structureData) {
       <span class="dd-fix ${e.ongoing ? 'down' : ''}">${e.ongoing ? '还没爬回来' : `修复 ${num(e.upDays / 30.4, 1)} 个月`}</span>
     </div>`).join('');
 
-  // 填坑率按档说话：13% 说成「真正抗跌」是自欺欺人
   const fillPct = fill == null ? null : fill * 100;
   let verdict = '';
   if (fillPct == null) verdict = '';
@@ -141,8 +136,8 @@ function stockDdPanel(r, st, name) {
 }
 
 const wan = (v) => (v / 10000).toFixed(1);
+const sgnWan = (v) => (v >= 0 ? '+' : '') + wan(v);
 
-/** 四个透明度面板：买入分布对账 / 零手统计 / 单股贡献 / 回撤归因（全部从引擎返回值现算） */
 function transparencyPanels(r, market, holdings) {
   if (!r || r.mode !== 'invest') return '';
   const posEnd = r.posEnd || {};
@@ -179,11 +174,17 @@ function transparencyPanels(r, market, holdings) {
     return { c, b, sl, dv, endV, val: endV + sl - b + dv };
   }).sort((a, b) => b.val - a.val);
   const totalProfit = contrib.reduce((sum, x) => sum + x.val, 0);
-  const contribRows = contrib.map((x) => `<tr><td class="name">${esc(nameOf(x.c))}<span class="code">${esc(x.c)}</span></td><td class="num">${wan(x.b)}</td><td class="num">${wan(x.dv)}</td><td class="num">${wan(x.endV)}</td><td class="num ${x.val >= 0 ? 'up' : 'down'}">${x.val >= 0 ? '+' : ''}${wan(x.val)}</td><td class="num">${totalProfit ? pct((x.val / totalProfit) * 100, 0) : '—'}</td></tr>`).join('');
-  const contribHtml = `<div class="bt-hint">单股贡献 = 期末市值 + 卖出回款 − 买入花费 + 分红（万元）；合计 ${totalProfit >= 0 ? '+' : ''}${wan(totalProfit)} 万</div>
+  const netProfit = r.end - r.totalIn;
+  const cashOther = netProfit - totalProfit;
+  const contribRows = contrib.map((x) => `<tr><td class="name">${esc(nameOf(x.c))}<span class="code">${esc(x.c)}</span></td><td class="num">${wan(x.b)}</td><td class="num">${wan(x.dv)}</td><td class="num">${wan(x.endV)}</td><td class="num ${x.val >= 0 ? 'up' : 'down'}">${sgnWan(x.val)}</td><td class="num">${totalProfit ? pct((x.val / totalProfit) * 100, 0) : '—'}</td></tr>`).join('');
+  const reconLine = Math.abs(cashOther) >= 100 && totalProfit !== 0
+    ? `；合计 ${sgnWan(totalProfit)} 万 ＋ 现金利息等 ${sgnWan(cashOther)} 万 ＝ 净赚 ${sgnWan(netProfit)} 万（与上方指标一致）`
+    : `；合计 ${sgnWan(totalProfit)} 万`;
+  const contribHtml = `<div class="bt-hint">单股贡献 = 期末市值 + 卖出回款 − 买入花费 + 分红（万元）${reconLine}</div>
     <div class="table-wrap"><table class="table"><thead><tr><th>股票</th><th>买入</th><th>分红</th><th>期末</th><th>贡献</th><th>占比</th></tr></thead><tbody>${contribRows}</tbody></table></div>`;
 
   let ddAttr = '<div class="bt-hint">区间内没有超过 3% 的回撤。</div>';
+  let ddTop = '';
   const eps = Array.isArray(r.episodes) ? r.episodes : [];
   if (eps.length) {
     const worst = eps.reduce((a, b) => (b.depth < a.depth ? b : a));
@@ -201,22 +202,22 @@ function transparencyPanels(r, market, holdings) {
       }
       const cashD = (b[1].cash || 0) - (a[1].cash || 0);
       deltas.sort((x, y) => x.d - y.d);
+      if (deltas.length && sum < 0) ddTop = `${esc(nameOf(deltas[0].k))} ${((deltas[0].d / sum) * 100).toFixed(0)}%`;
+      const cashShare = sum < 0 && cashD ? `缓冲 ${(Math.abs(cashD / sum) * 100).toFixed(0)}%` : '—';
       ddAttr = `<div class="bt-hint">最深回撤 <b class="down">${pct(worst.depth * 100, 1)}</b>（${esc(worst.peak)} → ${esc(worst.trough)}）：各只从顶到底的市值变化，占比 = 该只跌幅 ÷ 持仓总跌幅</div>
-      <div class="table-wrap"><table class="table"><thead><tr><th>股票</th><th>市值变化(万)</th><th>占比</th></tr></thead><tbody>${deltas.slice(0, 6).map((x) => `<tr><td class="name">${esc(nameOf(x.k))}<span class="code">${esc(x.k)}</span></td><td class="num ${x.d >= 0 ? 'up' : 'down'}">${x.d >= 0 ? '+' : ''}${wan(x.d)}</td><td class="num">${sum < 0 ? ((x.d / sum) * 100).toFixed(0) + '%' : '—'}</td></tr>`).join('')}
-      <tr><td class="name">现金</td><td class="num ${cashD >= 0 ? 'up' : 'down'}">${cashD >= 0 ? '+' : ''}${wan(cashD)}</td><td class="num">—</td></tr></tbody></table></div>`;
+      <div class="table-wrap"><table class="table"><thead><tr><th>股票</th><th>市值变化(万)</th><th>占比</th></tr></thead><tbody>${deltas.slice(0, 6).map((x) => `<tr><td class="name">${esc(nameOf(x.k))}<span class="code">${esc(x.k)}</span></td><td class="num ${x.d >= 0 ? 'up' : 'down'}">${sgnWan(x.d)}</td><td class="num">${sum < 0 ? ((x.d / sum) * 100).toFixed(0) + '%' : '—'}</td></tr>`).join('')}
+      <tr><td class="name">现金</td><td class="num ${cashD >= 0 ? 'up' : 'down'}">${sgnWan(cashD)}</td><td class="num">${cashShare}</td></tr></tbody></table></div>`;
     }
   }
 
+  const summary = `对账 ${bad ? bad + ' 只对不上' : '全部对上 ✓'} · 零手 ${zl.total} 次` + (contrib[0] ? ` · 贡献Top1 ${esc(nameOf(contrib[0].c))} ${sgnWan(contrib[0].val)}万` : '') + (ddTop ? ` · 回撤第一 ${ddTop}` : '');
   const block = (title, body) => `<div class="bt-hint" style="font-weight:600;margin:14px 0 6px">${title}</div>${body}`;
-  return `<section class="panel fade-in" style="margin-top:14px">
-    <div class="panel-head"><span class="panel-title">透明度面板</span><span class="section-note">买入分布对账 · 零手统计 · 单股贡献 · 回撤归因（引擎现算）</span></div>
-    <div class="panel-body" style="padding:10px 12px">
+  return fold('trans', '透明度面板', summary, `<div style="padding:4px 2px 6px">
       ${block('① 买入分布对账', recon)}
       ${block('② 零手统计', zero)}
       ${block('③ 单股贡献', contribHtml)}
       ${block('④ 回撤归因', ddAttr)}
-    </div>
-  </section>`;
+    </div>`);
 }
 
 function renderPort(market, structureData) {
@@ -291,7 +292,7 @@ function renderPort(market, structureData) {
   ${paramBar({ useMktCap: !useReplay })}
   ${(r.divMissing || []).length ? `<div class="banner" style="margin-bottom:12px">${icon('alert')}<div><b>${r.divMissing.length} 只股票没取到派息明细</b>（${r.divMissing.map(esc).join('、')}）——它们在本次回测里不计分红，不猜除权日。</div></div>` : ''}
   ${hero({
-    kicker: `组合回测 · ${structureData.name || '当前持仓'} · ${useReplay ? '持仓回放（当前股数）' : '投入回测'}${structureData.plan ? ' · ' + entryLabel(structureData.entry) : ''} · ${from} → ${to} · ${num(s.years, 1)} 年`,
+    kicker: `组合回测 · ${structureData.name || '当前持仓'} · ${useReplay ? '持仓回放（当前股数）' : '投入回测'}${!useReplay && (structureData.entry?.mode || 'once') === 'once' ? ' · 复投 ' + ({ weight: '按权重', own: '买回本股', fair: '公平轮转' }[btState.reinvestMode] || '按权重') : ''}${structureData.plan ? ' · ' + entryLabel(structureData.entry) : ''} · ${from} → ${to} · ${num(s.years, 1)} 年`,
     main: `组合 <b class="num gold">${retTxt}</b> <span class="thin">，年化 ${pctSign(s.cagr == null ? null : s.cagr * 100, 1)}</span>`,
     desc: `期末 ${bigMoney(r.end)}（${useReplay ? '起点' : '投入'} ${bigMoney(r.totalIn)}）· 总分红 ${bigMoney(totalDiv)} · ${wOverride && wOverride.length === structureData.holdings.length ? '自定义权重 ' + wOverride.join('/') + '%' : structureData.plan ? '方案「' + esc(structureData.name) + '」· 现金 ' + structureData.cashPct.toFixed(0) + '%' : structureData.fallback ? '账本为空，按演示持仓等权' : '市值权重（股 ' + (100 - cashPctOf(structureData)).toFixed(0) + '% + 现金 ' + cashPctOf(structureData).toFixed(0) + '%）'}`,
     stats: [

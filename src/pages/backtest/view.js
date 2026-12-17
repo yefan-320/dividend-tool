@@ -9,7 +9,19 @@ import { db, nameOf, quote } from '../../data.js';
 import { priceAt } from '../../engine/market.js';
 import { chartColors, drawBarsVs, drawDivChart, drawDonut, drawEnvChart, drawLineMini, drawMultiLineChart, drawNavChart, drawPortfolioChart, drawPriceChart, drawSimilarChart, drawWaterfall } from '../../charts.js';
 import { mountStockSearch } from '../../ui/stockSearch.js';
-import { DAY, addYears, btState, clampFrom, compTimer, ctx, dailyStart, drawdownOf, envCompare, readParams, repayCurve, rerenderHook, setCompTimer, stopCompPlay, todayStr } from './core.js';
+import { toast } from '../../ui/toast.js';
+import { W1_WEIGHTS } from '../../engine/plan.js';
+import { DAY, addYears, btState, clampFrom, compTimer, ctx, dailyStart, drawdownOf, envCompare, readParams, repayCurve, rerenderHook, setCompTimer, stopCompPlay, structure, todayStr } from './core.js';
+
+function weightPrevText(raw) {
+  const hs = structure().holdings || [];
+  const txt = raw != null ? raw : btState.weightText;
+  const ws = txt ? String(txt).split(',').map(Number) : [];
+  if (ws.length === hs.length && ws.every((v) => Number.isFinite(v))) {
+    return '当前权重：' + hs.map((h, i) => `${esc(nameOf(h.code))} ${ws[i]}%`).join(' · ');
+  }
+  return '权重按下面顺序填（逗号分隔，0 = 不配）：' + hs.map((h) => esc(nameOf(h.code))).join(' / ');
+}
 
 export function modeTabs() {
   const mk = (id, label, active) => `<button class="btn sm ${active ? 'primary' : 'ghost'}" data-btmode="${id}">${label}</button>`;
@@ -21,6 +33,7 @@ export function modeTabs() {
 }
 
 export function paramBar(opts = {}) {
+  const entryMode = btState.mode === 'port' ? (structure().entry?.mode || 'once') : 'once';
   const from = clampFrom(btState.from);
   const activeQ = [3, 5, 10].find((y) => Math.abs((Date.parse(btState.to) - Date.parse(from)) / DAY / 365.25 - y) < 0.25);
   const tabs = opts.tabs === false || btState.planId !== 'current' ? '' : `<div class="bt-tabs" style="margin-left:auto;display:flex;gap:6px">
@@ -54,8 +67,14 @@ export function paramBar(opts = {}) {
         : `<label class="bt-field"><span>本金(万)</span><input class="input" type="number" id="btCap" min="1" step="10" value="${Math.round(btState.capital / 10000)}"></label>`}
       ${opts.useMktCap ? '<button class="btn sm ghost" id="btUseMktCap">用当前市值</button>' : ''}
       <label class="bt-field"><span>月追加(元)</span><input class="input" type="number" id="btMon" min="0" step="500" value="${btState.monthlyAdd}"></label>
-      ${btState.mode === 'port' && btState.portMode !== 'replay' && opts.tabs !== false ? `<label class="bt-field"><span>分红复投</span><select class="input" id="btReinvest">${[['weight', '按权重'], ['own', '买回本股'], ['fair', '公平轮转']].map(([v, l]) => `<option value="${v}"${btState.reinvestMode === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-      <label class="bt-field"><span>权重%</span><input class="input" id="btWeights" placeholder="原权重" value="${esc(btState.weightText)}" style="width:118px"><button type="button" class="btn sm ghost" id="btW1" title="W1 预设：20/18/17/15/22/8">W1</button></label>` : ''}
+      ${btState.mode === 'port' && btState.portMode !== 'replay' && opts.tabs !== false ? (() => {
+        const rmField = entryMode === 'once'
+          ? `<label class="bt-field"><span>分红复投</span><select class="input" id="btReinvest">${[['weight', '按权重'], ['own', '买回本股'], ['fair', '公平轮转']].map(([v, l]) => `<option value="${v}"${btState.reinvestMode === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>`
+          : `<span class="bt-hint">分红复投：${entryMode === 'staged' ? '分批建仓' : '股息率门槛'}方案沿用原口径（仅一次建仓可选）</span>`;
+        return `${rmField}
+      <label class="bt-field"><span>权重%</span><input class="input" id="btWeights" placeholder="原权重" value="${esc(btState.weightText)}" style="width:118px"><button type="button" class="btn sm ghost" id="btW1" title="W1 按代码套用预设权重（名单外置 0）">W1</button></label>
+      <div class="bt-hint" id="btWeightsPrev" style="flex-basis:100%;margin-top:2px">${weightPrevText()}</div>`;
+      })() : ''}
       ${opts.minDy ? `<label class="bt-field"><span>买入股息率≥</span><input class="input" type="number" id="btMinDy" min="0" max="10" step="0.5" value="${btState.minDy}"></label>` : ''}
       ${opts.quality ? `<label class="bt-field bt-check"><input type="checkbox" id="btQuality"${btState.quality ? ' checked' : ''}><span>质量筛选（加载财报，较慢）</span></label>` : ''}
     </div>
@@ -350,10 +369,10 @@ export function bindBacktest() {
   };
   const rerenderUrl = () => { syncUrl(); rerender(); };
   document.querySelectorAll('[data-btmode]').forEach((b) => {
-    b.onclick = () => { btState.mode = b.dataset.btmode; rerenderUrl(); };
+    b.onclick = () => { btState.mode = b.dataset.btmode; btState.weightText = ''; rerenderUrl(); };
   });
   document.querySelectorAll('[data-portmode]').forEach((b) => {
-    b.onclick = () => { btState.portMode = b.dataset.portmode; rerender(); };
+    b.onclick = () => { btState.portMode = b.dataset.portmode; btState.weightText = ''; rerender(); };
   });
   const run = document.getElementById('btRun');
   if (run) run.onclick = () => readParams();
@@ -370,11 +389,21 @@ export function bindBacktest() {
       if (ed) ed.textContent = btState.paramOpen ? '收起' : '调整';
     };
   }
+  const paintWeights = (raw) => { const el = document.getElementById('btWeightsPrev'); if (el) el.innerHTML = weightPrevText(raw); };
   const w1 = document.getElementById('btW1');
-  if (w1) w1.onclick = () => { const el = document.getElementById('btWeights'); if (el) { el.value = '20,18,17,15,22,8'; el.focus(); } };
+  if (w1) w1.onclick = () => {
+    const hs = structure().holdings || [];
+    const vals = hs.map((h) => W1_WEIGHTS[h.code] || 0);
+    if (!vals.some((v) => v > 0)) { toast('当前组合不在 W1 名单内（000333/600036/600066/600887/601318/601398）'); return; }
+    const el = document.getElementById('btWeights');
+    if (el) { el.value = vals.join(','); el.focus(); paintWeights(el.value); }
+  };
+  const wIn = document.getElementById('btWeights');
+  if (wIn) wIn.oninput = () => paintWeights(wIn.value);
   const planSel = document.getElementById('btPlan');
   if (planSel) planSel.onchange = () => {
     btState.planId = planSel.value;
+    btState.weightText = '';
     if (btState.planId !== 'current') {
       btState.portMode = 'invest';
       const hit = loadPlans().find((p) => p.id === btState.planId);

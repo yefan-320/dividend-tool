@@ -24,8 +24,8 @@ export const btState = {
   to: null,
   capital: 1000000,
   monthlyAdd: 0,
-  reinvestMode: 'weight', // weight | own | fair
-  weightText: '',         // 权重覆盖：逗号分隔的百分比（按当前结构顺序）；空 = 用原始权重
+  reinvestMode: 'weight',
+  weightText: '',
   stock: '600036',      // 每次渲染时由 readBtUrl() 换成 d3:lastStock
   minDy: 5,
   quality: false,         // 个股回测质量筛选：默认关（只看走势，不拉财报）
@@ -403,9 +403,11 @@ export function readParams() {
     if (raw) {
       const ws = raw.split(/[\s,，;；]+/).map(Number);
       const n = structure().holdings.length;
-      if (ws.some((v) => !(Number.isFinite(v) && v > 0))) { toast('权重必须是大于 0 的数字，用逗号分隔'); return false; }
+      if (ws.some((v) => !(Number.isFinite(v) && v >= 0))) { toast('权重必须是不小于 0 的数字，用逗号分隔'); return false; }
       if (ws.length !== n) { toast(`权重个数（${ws.length}）要和组合股票数（${n}）一致`); return false; }
-      if (ws.reduce((a, b) => a + b, 0) > 100.001) { toast('权重合计不能超过 100%'); return false; }
+      const sumW = ws.reduce((a, b) => a + b, 0);
+      if (!(sumW > 0)) { toast('权重合计要大于 0'); return false; }
+      if (sumW > 100.001) { toast('权重合计不能超过 100%'); return false; }
       btState.weightText = ws.join(',');
     } else btState.weightText = '';
     wEl.value = btState.weightText;

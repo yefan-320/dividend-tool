@@ -16,6 +16,8 @@
 export const LOT = 100;                       // A 股一手 = 100 股
 export const DEFAULT_CAPITAL = 1000000;       // 默认计划本金 100 万
 export const ENTRY_MODES = ['once', 'staged', 'dip'];
+/** W1 权重预设（按代码，不按位置）：合计 100；组合里不在名单的股票置 0 */
+export const W1_WEIGHTS = { '000333': 20, '600036': 18, '600066': 17, '600887': 15, '601318': 22, '601398': 8 };
 export const DEFAULT_ENTRY = { mode: 'once', months: 12, minDy: 5.5 };
 export const MAX_MONTHS = 60;
 
