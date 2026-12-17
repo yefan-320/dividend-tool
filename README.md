@@ -171,7 +171,7 @@ node tools/shot.js             # 界面截图 → ../report/design/
 ```
 
 `npm run verify` = 单测 + 静态检查 + 性能预算 + 数据体检（不需要浏览器）；`npm run smoke` / `npm run perf` 需要本地 8766 + Chrome 9222。
-每次 `git push main` 后 GitHub Actions 会自动跑：181 单测 + 静态检查 + 数据体检 + 首屏性能预算 + 浏览器冒烟 36 项 + 渲染耗时门禁 + XSS 审计 + PWA 可安装性 + 执行清单端到端 + 组合对比/持仓回放端到端 + 页面交互状态 + iOS 适配 + 离线可用性（`.github/workflows/test.yml`，CI 里自起静态服务与无头 Chrome）；另有每日线上健康检查（`.github/workflows/health.yml`）。失败会在仓库 Actions 页提示。
+每次 `git push main` 后 GitHub Actions 会自动跑：181 单测 + 静态检查 + 数据体检 + 首屏性能预算 + 浏览器冒烟 36 项 + 渲染耗时门禁 + XSS 审计 + PWA 可安装性 + 执行清单端到端 + 组合对比/持仓回放端到端 + 页面交互状态 + iOS 适配 + 离线可用性（`.github/workflows/test.yml`，CI 里自起静态服务与无头 Chrome）。失败会在仓库 Actions 页提示。
 
 当前结果：
 
