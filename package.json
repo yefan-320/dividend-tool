@@ -1,6 +1,6 @@
 {
   "name": "dividend-tool",
-  "version": "1.9.5",
+  "version": "1.9.6",
   "private": true,
   "type": "module",
   "scripts": {
@@ -25,6 +25,8 @@
     "offline-boot": "node tools/check-offline-boot.mjs",
     "backtest-modes": "node tools/check-backtest-modes.mjs",
     "ui-state": "node tools/check-ui-state.mjs",
-    "ios": "node tools/check-ios.mjs"
+    "ios": "node tools/check-ios.mjs",
+    "update:data": "node tools/update-data.mjs",
+    "version:bump": "node tools/bump-version.mjs"
   }
 }
